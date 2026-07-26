@@ -177,6 +177,30 @@ async def linksteam(ctx, args: str = None):
 
 
 
+# Pretty names for weapon class strings from spl_weapon_kills.
+# Anything unmapped falls back to the raw name with prefixes stripped.
+WEAPON_PRETTY = {
+	"WCXSPEARTL": "WCX",
+	"CombatKnife": "Combat Knife",
+	"Character_Player": "Other",
+}
+
+
+def _pretty_weapon(cls):
+	""" 'BP_Firearm_M4A1_C' -> 'M4A1', 'BP_Projectile_M67_C' -> 'M67 (grenade)' """
+	name = cls
+	tag = ""
+	for prefix in ("BP_Firearm_", "BP_Melee_", "BP_Projectile_", "BP_Character_", "BP_"):
+		if name.startswith(prefix):
+			name = name[len(prefix):]
+			if prefix == "BP_Projectile_":
+				tag = " (grenade)"
+			break
+	if name.endswith("_C"):
+		name = name[:-2]
+	return WEAPON_PRETTY.get(name, name) + tag
+
+
 async def kd(ctx, player: Member = None):
 	""" Combat stats readout for yourself or another player. """
 	target = ctx.author if not player else await ctx.get_member(player)
@@ -192,13 +216,21 @@ async def kd(ctx, player: Member = None):
 	row = await db.fetchone(
 		"SELECT COUNT(*) rounds, COALESCE(SUM(kills),0) k, COALESCE(SUM(deaths),0) d, "
 		"COALESCE(SUM(assists),0) a, COALESCE(SUM(headshots),0) hs, "
-		"COALESCE(SUM(obj_captured),0) obj, COALESCE(SUM(score),0) sc "
+		"COALESCE(SUM(obj_captured),0) obj, COALESCE(SUM(score),0) sc, "
+		"COALESCE(SUM(melee_kills),0) mk, COALESCE(SUM(explosive_kills),0) ex, "
+		"COALESCE(SUM(door_breach_kills),0) db, COALESCE(SUM(weapon_pickup_kills),0) wp, "
+		"COALESCE(SUM(team_kills),0) tk, COALESCE(SUM(suicides),0) su "
 		"FROM spl_round_stats WHERE steamid=%s AND team IN (0,1)",
 		(link['steamid'],)
 	)
 	if not row or not row['rounds']:
 		await ctx.reply("No in-game rounds recorded yet.")
 		return
+	weps = await db.fetchall(
+		"SELECT weapon, COUNT(*) c FROM spl_weapon_kills "
+		"WHERE steamid=%s GROUP BY weapon ORDER BY c DESC LIMIT 3",
+		(link['steamid'],)
+	)
 	ratio = round(row['k'] / max(row['d'], 1), 2)
 	hs_pct = round(100 * row['hs'] / max(row['k'], 1))
 	embed = Embed(title=f"__{get_nick(target)}__ — combat stats", colour=Colour(0xE67E22))
@@ -208,8 +240,22 @@ async def kd(ctx, player: Member = None):
 	embed.add_field(name="Headshots", value=f"{row['hs']} ({hs_pct}%)")
 	embed.add_field(name="Objectives", value=str(row['obj']))
 	embed.add_field(name="Score", value=f"{row['sc']:,}")
+	embed.add_field(
+		name="Kill Breakdown",
+		value=f"Melee: **{row['mk']}** | Explosive: **{row['ex']}** | "
+		      f"Door Breach: **{row['db']}** | Weapon Pickup: **{row['wp']}**",
+		inline=False
+	)
+	embed.add_field(name="Team Kills", value=str(row['tk']))
+	embed.add_field(name="Suicides", value=str(row['su']))
 	if hasattr(target, 'display_avatar'):
 		embed.set_thumbnail(url=target.display_avatar.url)
+	if weps:
+		embed.add_field(
+			name="Top Weapons",
+			value="\n".join(f"{_pretty_weapon(w['weapon'])} — **{w['c']}**" for w in weps),
+			inline=False
+		)
 	await ctx.reply(embed=embed)
 
 
