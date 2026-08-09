@@ -14,6 +14,7 @@ import asyncio
 import struct
 
 from core.console import log
+from core.database import db
 
 ENABLED = True
 
@@ -113,6 +114,13 @@ async def _travel(match):
 	try:
 		await _rcon(srv["host"], srv["port"], srv["password"], f"travelscenario {scenario}")
 		log.info(f"spl_travel: {srv['name']} -> {scenario} (match {match.id})")
+		try:
+			await db.execute(
+				"INSERT IGNORE INTO spl_match_servers (match_id, server) VALUES (%s, %s)",
+				(match.id, srv["name"])
+			)
+		except Exception as e:
+			log.error(f"spl_travel: failed to record match server for {match.id}: {e}")
 	except Exception as e:
 		log.error(f"spl_travel: failed to travel {srv['name']} for match {match.id}: {type(e).__name__}: {e}")
 

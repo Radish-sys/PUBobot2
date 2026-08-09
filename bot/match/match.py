@@ -121,7 +121,11 @@ class Match:
 
 		# Create the Match object
 		ratings = {p['user_id']: p['rating'] for p in await qc.rating.get_players((p.id for p in data['players']))}
-		match_id = await bot.stats.next_match()
+		# Keep the original match_id across restarts. The id was already taken
+		# from the counter when the match was created and can never be reissued,
+		# so reusing it is safe, and it keeps external references to this match
+		# (spl_match_servers, the Discord embed) valid instead of orphaning them.
+		match_id = data.get('match_id') or await bot.stats.next_match()
 		match = cls(match_id, queue, qc, data['players'], ratings, **data['cfg'])
 
 		# Set state data

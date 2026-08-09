@@ -1,4 +1,4 @@
-__all__ = ['last_game', 'stats', 'top', 'rank', 'leaderboard', 'linksteam', 'kd']
+__all__ = ['last_game', 'stats', 'top', 'rank', 'leaderboard', 'linksteam', 'forcelink', 'unlink', 'kd']
 
 from time import time
 from math import ceil
@@ -112,6 +112,7 @@ STEAMID64_RE = __import__('re').compile(r"(7656119\d{10})")
 VANITY_RE = __import__('re').compile(r"steamcommunity\.com/id/([A-Za-z0-9_-]+)")
 STEAM_API_KEY = ""  # https://steamcommunity.com/dev/apikey ; empty = vanity resolution disabled
 
+
 async def _resolve_vanity(name):
 	""" Resolve a Steam vanity name to a SteamID64 via the Steam Web API. Returns None on any failure. """
 	if not STEAM_API_KEY:
@@ -149,12 +150,7 @@ async def linksteam(ctx, args: str = None):
 			)
 		return
 
-	steamid = _extract_steamid64(args)
-	if not steamid:
-		m = VANITY_RE.search(args)
-		vanity = m.group(1) if m else args.strip().strip("/").split("/")[-1]
-		if vanity and __import__('re').fullmatch(r"[A-Za-z0-9_-]{2,32}", vanity):
-			steamid = await _resolve_vanity(vanity)
+	steamid = await _resolve_steam_arg(args)
 	if not steamid:
 		raise bot.Exc.SyntaxError(
 			"Could not resolve that to a SteamID64. Paste the 17-digit ID (starts with 7656119), "
@@ -176,6 +172,64 @@ async def linksteam(ctx, args: str = None):
 	await ctx.success(f"Linked to SteamID64 `{steamid}`. Your in-game stats will now appear on !rank.")
 
 
+async def _resolve_steam_arg(text):
+	""" Shared by linksteam/forcelink: SteamID64, profile URL, or vanity name -> SteamID64 or None. """
+	steamid = _extract_steamid64(text)
+	if steamid:
+		return steamid
+	m = VANITY_RE.search(text or "")
+	vanity = m.group(1) if m else (text or "").strip().strip("/").split("/")[-1]
+	if vanity and __import__('re').fullmatch(r"[A-Za-z0-9_-]{2,32}", vanity):
+		return await _resolve_vanity(vanity)
+	return None
+
+
+async def forcelink(ctx, player: Member = None, steam: str = None):
+	""" Mod: link or relink another player's Steam account. """
+	ctx.check_perms(ctx.Perms.MODERATOR)
+	if not player or not steam:
+		raise bot.Exc.SyntaxError("Usage: `!forcelink @player <SteamID64 or profile URL>`")
+	if (member := await ctx.get_member(player)) is None:
+		raise bot.Exc.NotFoundError(ctx.qc.gt("Specified user not found."))
+
+	steamid = await _resolve_steam_arg(steam)
+	if not steamid:
+		raise bot.Exc.SyntaxError(
+			"Could not resolve that to a SteamID64. Paste the 17-digit ID (starts with 7656119), "
+			"a steamcommunity.com/profiles/... URL, or a custom /id/ URL."
+		)
+
+	note = ""
+	taken = await db.select_one(['user_id'], "steam_links", where=dict(steamid=steamid))
+	if taken and taken['user_id'] != member.id:
+		note = f"\n:warning: Was linked to <@{taken['user_id']}> - that link has been removed."
+		await db.delete("steam_links", where=dict(steamid=steamid))
+
+	await db.execute(
+		"INSERT INTO steam_links (user_id, steamid) VALUES (%s, %s) "
+		"ON DUPLICATE KEY UPDATE steamid = VALUES(steamid)",
+		(member.id, steamid)
+	)
+	await ctx.success(f"Linked {get_nick(member)} to SteamID64 `{steamid}`.{note}")
+
+
+async def unlink(ctx, player: Member = None):
+	""" Mod: remove a player's Steam link. """
+	ctx.check_perms(ctx.Perms.MODERATOR)
+	if not player:
+		raise bot.Exc.SyntaxError("Usage: `!unlink @player`")
+	if (member := await ctx.get_member(player)) is None:
+		raise bot.Exc.NotFoundError(ctx.qc.gt("Specified user not found."))
+	link = await db.select_one(['steamid'], "steam_links", where=dict(user_id=member.id))
+	if not link:
+		await ctx.reply(f"{get_nick(member)} has no Steam account linked.")
+		return
+	await db.delete("steam_links", where=dict(user_id=member.id))
+	await ctx.success(f"Removed {get_nick(member)}'s link to `{link['steamid']}`.")
+
+
+
+SPL_WEB = "https://splstats.net"
 
 # Pretty names for weapon class strings from spl_weapon_kills.
 # Anything unmapped falls back to the raw name with prefixes stripped.
@@ -233,7 +287,11 @@ async def kd(ctx, player: Member = None):
 	)
 	ratio = round(row['k'] / max(row['d'], 1), 2)
 	hs_pct = round(100 * row['hs'] / max(row['k'], 1))
-	embed = Embed(title=f"__{get_nick(target)}__ — combat stats", colour=Colour(0xE67E22))
+	embed = Embed(
+		title=f"__{get_nick(target)}__ — combat stats",
+		url=f"{SPL_WEB}/player/{link['steamid']}",
+		colour=Colour(0xE67E22)
+	)
 	embed.add_field(name="Rounds", value=str(row['rounds']))
 	embed.add_field(name="K / D / A", value=f"{row['k']} / {row['d']} / {row['a']}")
 	embed.add_field(name="K/D", value=str(ratio))
@@ -256,6 +314,7 @@ async def kd(ctx, player: Member = None):
 			value="\n".join(f"{_pretty_weapon(w['weapon'])} — **{w['c']}**" for w in weps),
 			inline=False
 		)
+	embed.set_footer(text="splstats.net — full history, weapons, and charts")
 	await ctx.reply(embed=embed)
 
 
@@ -278,7 +337,13 @@ async def rank(ctx, player: Member = None):
 		place = "?"
 
 	if p:
-		embed = Embed(title=f"__{get_nick(target)}__", colour=Colour(0x7289DA))
+		# url=None renders a plain title, so unlinked players degrade cleanly
+		slink = await db.select_one(['steamid'], "steam_links", where=dict(user_id=target.id))
+		embed = Embed(
+			title=f"__{get_nick(target)}__",
+			url=f"{SPL_WEB}/player/{slink['steamid']}" if slink else None,
+			colour=Colour(0x7289DA)
+		)
 		embed.add_field(name="№", value=f"**{place}**", inline=True)
 		embed.add_field(name=ctx.qc.gt("Matches"), value=f"**{(p['wins'] + p['losses'] + p['draws'])}**", inline=True)
 		if p['rating']:

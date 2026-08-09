@@ -213,6 +213,24 @@ async def _linksteam(ctx: MessageContext, args: str = None):
 	await bot.commands.linksteam(ctx, args=args)
 
 
+@message_command('forcelink')
+async def _forcelink(ctx: MessageContext, args: str = None):
+	if not args or len(parts := args.split(" ", maxsplit=1)) != 2:
+		raise bot.Exc.SyntaxError(f"Usage: {ctx.qc.cfg.prefix}forcelink __@player__ __SteamID64 or profile URL__")
+	if (member := await ctx.get_member(parts[0])) is None:
+		raise bot.Exc.SyntaxError(ctx.qc.gt("Specified user not found."))
+	await bot.commands.forcelink(ctx, player=member, steam=parts[1].strip())
+
+
+@message_command('unlink')
+async def _unlink(ctx: MessageContext, args: str = None):
+	if not args:
+		raise bot.Exc.SyntaxError(f"Usage: {ctx.qc.cfg.prefix}unlink __@player__")
+	if (member := await ctx.get_member(args.strip())) is None:
+		raise bot.Exc.SyntaxError(ctx.qc.gt("Specified user not found."))
+	await bot.commands.unlink(ctx, player=member)
+
+
 @message_command('kd')
 async def _kd(ctx: MessageContext, args: str = None):
 	if not args:

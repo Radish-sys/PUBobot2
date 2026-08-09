@@ -594,6 +594,21 @@ async def _linksteam(
 ): await run_slash(bot.commands.linksteam, interaction=interaction, args=steam)
 
 
+@dc.slash_command(name='forcelink', description="Mod: link a player's Steam account.", **guild_kwargs)
+async def _forcelink(
+		interaction: Interaction,
+		player: Member = SlashOption(verify=False),
+		steam: str = SlashOption(description='SteamID64 or steamcommunity.com profile URL'),
+): await run_slash(bot.commands.forcelink, interaction=interaction, player=player, steam=steam)
+
+
+@dc.slash_command(name='unlink', description="Mod: remove a player's Steam link.", **guild_kwargs)
+async def _unlink(
+		interaction: Interaction,
+		player: Member = SlashOption(verify=False),
+): await run_slash(bot.commands.unlink, interaction=interaction, player=player)
+
+
 @dc.slash_command(name='kd', description='Show combat stats.', **guild_kwargs)
 async def _kd(
 		interaction: Interaction,

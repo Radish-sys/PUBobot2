@@ -1,9 +1,11 @@
 import traceback
+
 from nextcord import ChannelType, Activity, ActivityType
 
 from core.client import dc
 from core.console import log
 from core.config import cfg
+
 import bot
 
 
@@ -25,10 +27,12 @@ async def on_think(frame_time):
 			]))
 			bot.active_matches.remove(match)
 			break
+
 	await bot.expire.think(frame_time)
 	await bot.noadds.think(frame_time)
 	await bot.stats.jobs.think(frame_time)
 	await bot.expire_auto_ready(frame_time)
+	await bot.spl_autoreport.think(frame_time)
 
 
 @dc.event
@@ -60,6 +64,7 @@ async def on_reaction_remove(reaction, user):  # FIXME: this event does not get 
 @dc.event
 async def on_ready():
 	await dc.change_presence(activity=Activity(type=ActivityType.watching, name=cfg.STATUS))
+
 	if not bot.bot_was_ready:  # Connected for the first time, load everything
 		log.info(f"Logged in discord as '{dc.user.name}#{dc.user.discriminator}'.")
 		log.info("Loading queue channels...")
@@ -71,11 +76,12 @@ async def on_ready():
 				log.info(f"\tInit channel {channel.guild.name}>#{channel.name} successful.")
 			else:
 				log.info(f"\tCould not reach a text channel with id {channel_id}.")
-
 		await bot.load_state()
 		bot.bot_was_ready = True
 		bot.bot_ready = True
+		await bot.webpanel.start()
 		log.info("Done.")
+
 	else:  # Reconnected, fetch new channel objects
 		bot.bot_ready = True
 		log.info("Reconnected to discord.")
@@ -104,7 +110,6 @@ async def on_presence_update(before, after):
 	for qc in filter(lambda i: i.guild_id == after.guild.id, bot.queue_channels.values()):
 		if after.raw_status == "offline" and qc.cfg.remove_offline:
 			await qc.remove_members(after, reason="offline")
-
 		if after.raw_status == "idle" and qc.cfg.remove_afk and bot.expire.get(qc, after) is None:
 			await qc.remove_members(after, reason="afk", highlight=True)
 
