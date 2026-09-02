@@ -29,7 +29,7 @@ class Match:
 	default_cfg = dict(
 		teams=None, team_names=['Alpha', 'Beta'], team_emojis=None, ranked=False,
 		team_size=1, pick_captains="no captains", captains_role_id=None, pick_teams="draft",
-		pick_order=None, maps=[], vote_maps=0, map_count=0, check_in_timeout=0,
+		pick_order=None, maps=[], map_pools={}, vote_maps=0, map_count=0, check_in_timeout=0,
 		check_in_discard=True, check_in_discard_immediately=True, match_lifetime=3*60*60, start_msg=None, server=None,
 		show_streamers=True
 	)
@@ -63,7 +63,9 @@ class Match:
 		match_id = await bot.stats.next_match()
 		match = cls(match_id, queue, ctx.qc, players, ratings, **kwargs)
 		# Prepare the Match object
-		match.maps = match.random_maps(match.cfg['maps'], match.cfg['map_count'], queue.last_maps)
+		match.maps = match.random_maps(
+			match.cfg['maps'], match.cfg['map_count'], queue.last_maps, match.cfg['map_pools']
+		)
 		match.init_captains(match.cfg['pick_captains'], match.cfg['captains_role_id'])
 		match.init_teams(match.cfg['pick_teams'])
 		if match.ranked:
@@ -182,12 +184,65 @@ class Match:
 		self.embeds = Embeds(self)
 
 	@staticmethod
-	def random_maps(maps, map_count, last_maps=None):
-		for last_map in (last_maps or [])[::-1]:
-			if last_map in maps and map_count < len(maps):
-				maps.remove(last_map)
+	def random_maps(maps, map_count, last_maps=None, pools=None):
+		"""
+		Pick `map_count` maps out of `maps`, filtering out recently played maps
+		(`last_maps`) where possible.
 
-		return random.sample(maps, min(map_count, len(maps)))
+		`pools` optionally maps a map name to a pool tag (e.g. {"awp_only": "joke"}).
+		Maps with no entry in `pools` all share one implicit default pool. When two or
+		more distinct pool tags are present among the candidates, `maps` is grouped by
+		pool first and picks are split as evenly as possible across those pools - so a
+		two-pool "good" / "joke" split ends up roughly half and half every time, and any
+		number of additional pools split the same way. With zero or one pool present
+		this is unchanged from a plain random draw.
+
+		Recently played maps are avoided independently within each pool, down to
+		whatever that pool's own share of the picks requires. That's deliberate: a
+		small pool (say 5 joke maps against a cooldown of 10) would otherwise get
+		fully wiped out by the shared history before the split even happens, silently
+		collapsing the split down to just the other pool for that pick. Judging
+		cooldown per pool means every pool always contributes its share, while still
+		rotating away from whichever of its own maps were played most recently.
+		"""
+		def avoid_recent(candidates, need):
+			candidates = list(candidates)
+			for last_map in (last_maps or [])[::-1]:
+				if last_map in candidates and need < len(candidates):
+					candidates.remove(last_map)
+			return candidates
+
+		maps = list(maps)
+		pools = pools or {}
+
+		groups = {}
+		for name in maps:
+			groups.setdefault(pools.get(name) or '', []).append(name)
+
+		if len(groups) <= 1:
+			candidates = avoid_recent(maps, map_count)
+			return random.sample(candidates, min(map_count, len(candidates)))
+
+		group_names = list(groups.keys())
+		random.shuffle(group_names)
+		base, extra = divmod(map_count, len(group_names))
+
+		picks = []
+		for i, name in enumerate(group_names):
+			take = base + (1 if i < extra else 0)
+			candidates = avoid_recent(groups[name], take)
+			picks += random.sample(candidates, min(take, len(candidates)))
+
+		shortfall = map_count - len(picks)
+		if shortfall > 0:
+			leftover = [m for name in group_names for m in groups[name] if m not in picks]
+			# still prefer maps outside recent history for the backfill, if there are enough
+			cooled = [m for m in leftover if m not in (last_maps or [])]
+			pick_from = cooled if len(cooled) >= shortfall else leftover
+			picks += random.sample(pick_from, min(shortfall, len(pick_from)))
+
+		random.shuffle(picks)
+		return picks
 
 	def sort_players(self, players):
 		""" sort given list of members by captains role and rating """

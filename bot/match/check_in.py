@@ -22,19 +22,50 @@ class CheckIn:
 		self.ready_players = set()
 		self.discarded_players = set()
 		self.message = None
+		# user_id -> map index, for votes we cast automatically (see _cast_random_vote).
+		# Tracked separately so a later deliberate vote can cleanly replace one.
+		self.auto_votes = {}
 
 		for p in (p for p in self.m.players if p.id in bot.auto_ready.keys()):
 			self.ready_players.add(p)
 
 		if len(self.m.cfg['maps']) > 1 and self.m.cfg['vote_maps']:
-			self.maps = self.m.random_maps(self.m.cfg['maps'], self.m.cfg['vote_maps'], self.m.queue.last_maps)
+			self.maps = self.m.random_maps(
+				self.m.cfg['maps'], self.m.cfg['vote_maps'], self.m.queue.last_maps, self.m.cfg['map_pools']
+			)
 			self.map_votes = [set() for i in self.maps]
 		else:
 			self.maps = []
 			self.map_votes = []
 
+		# Players who auto-readied from the previous match (see bot.auto_ready) skip
+		# straight to ready_players above without ever touching a map reaction, so
+		# give them the same random vote anyone else who just hits ready gets.
+		for p in self.ready_players:
+			self._cast_random_vote(p)
+
 		if self.timeout:
 			self.m.states.append(self.m.CHECK_IN)
+
+	def _cast_random_vote(self, user):
+		"""
+		If map voting is active and this player hasn't voted for any map yet, cast one
+		vote on their behalf for a uniformly random candidate map. This is what makes
+		hitting plain "ready" count as a (random) vote instead of no vote at all - so a
+		lobby of players who don't care about the map doesn't silently hand the pick to
+		whoever bothered to vote for a specific one.
+		"""
+		if not self.maps or any(user.id in votes for votes in self.map_votes):
+			return
+		idx = random.randrange(len(self.maps))
+		self.map_votes[idx].add(user.id)
+		self.auto_votes[user.id] = idx
+
+	def _clear_random_vote(self, user):
+		""" Undo a vote previously cast by _cast_random_vote, if any. """
+		idx = self.auto_votes.pop(user.id, None)
+		if idx is not None:
+			self.map_votes[idx].discard(user.id)
 
 	async def think(self, frame_time):
 		if frame_time > self.m.start_time + self.timeout:
@@ -114,11 +145,15 @@ class CheckIn:
 
 		if str(reaction) in self.INT_EMOJIS:
 			idx = self.INT_EMOJIS.index(str(reaction))
-			if idx <= len(self.maps):
+			if idx < len(self.maps):
 				if remove:
+					# retracting a vote reaction retracts ready status too (existing
+					# behavior) - nothing left to backfill with a random vote.
 					self.map_votes[idx].discard(user.id)
 					self.ready_players.discard(user)
 				else:
+					# a deliberate pick replaces any random vote we'd assigned them
+					self._clear_random_vote(user)
 					self.map_votes[idx].add(user.id)
 					self.discarded_players.discard(user)
 					self.ready_players.add(user)
@@ -127,9 +162,11 @@ class CheckIn:
 		elif str(reaction) == self.READY_EMOJI:
 			if remove:
 				self.ready_players.discard(user)
+				self._clear_random_vote(user)
 			else:
 				self.discarded_players.discard(user)
 				self.ready_players.add(user)
+				self._cast_random_vote(user)
 			await self.refresh(bot.SystemContext(self.m.queue.qc))
 
 		elif str(reaction) == self.NOT_READY_EMOJI and self.allow_discard:
@@ -143,6 +180,7 @@ class CheckIn:
 		if ready:
 			self.ready_players.add(member)
 			self.discarded_players.discard(member)
+			self._cast_random_vote(member)
 			await self.refresh(ctx)
 		elif not ready:
 			if not self.allow_discard:

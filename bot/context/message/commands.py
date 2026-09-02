@@ -233,11 +233,15 @@ async def _unlink(ctx: MessageContext, args: str = None):
 
 @message_command('kd')
 async def _kd(ctx: MessageContext, args: str = None):
-	if not args:
-		await bot.commands.kd(ctx, player=None)
-		return
-	member = await ctx.get_member(args)
-	await bot.commands.kd(ctx, player=member)
+	career = False
+	if args:
+		parts = args.split()
+		if parts and parts[-1].lower() == 'career':
+			career = True
+			parts = parts[:-1]
+		args = " ".join(parts) or None
+	member = await ctx.get_member(args) if args else None
+	await bot.commands.kd(ctx, player=member, career=career)
 
 
 @message_command('leaderboard', 'lb')
@@ -264,6 +268,13 @@ async def _cancel_match(ctx: MessageContext, args: str = None):
 	if not args or not args.isdigit():
 		raise bot.Exc.SyntaxError(f"Usage: {ctx.qc.cfg.prefix}cancel_match __match_id__")
 	await bot.commands.report_admin(ctx, match_id=int(args), abort=True)
+
+
+@message_command('set_match_server')
+async def _set_match_server(ctx: MessageContext, args: str = None):
+	if not args or len(parts := args.split(" ", maxsplit=1)) != 2 or not parts[0].isdigit():
+		raise bot.Exc.SyntaxError(f"Usage: {ctx.qc.cfg.prefix}set_match_server __match_id__ __server__")
+	await bot.commands.set_match_server(ctx, match_id=int(parts[0]), server=parts[1].strip())
 
 
 @message_command('promote')

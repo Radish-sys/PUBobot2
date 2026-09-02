@@ -56,7 +56,7 @@ def save_state():
 	queues = []
 	for qc in bot.queue_channels.values():
 		for q in qc.queues:
-			if q.length > 0:
+			if q.length > 0 or len(getattr(q, 'last_maps', [])) > 0:
 				queues.append(q.serialize())
 
 	matches = []

@@ -88,10 +88,13 @@ def _field(var, value):
             "\t".join(_esc(r.get(c) or "") for c in cols) for r in rows
         )
         hint = "One row per line"
+        css_class = ""
         if len(cols) > 1:
             hint += f", columns tab-separated: {', '.join(cols)}"
+            hint += ". Tab inserts a tab inside the box; Shift+Tab leaves it."
+            css_class = ' class="table-input"'
         return (
-            f'<textarea name="{name}" rows="8" spellcheck="false">{_esc(lines)}</textarea>'
+            f'<textarea name="{name}" rows="8" spellcheck="false"{css_class}>{_esc(lines)}</textarea>'
             f'<p class="hint">{hint}</p>'
         )
 
@@ -548,6 +551,22 @@ PAGE = """<!doctype html>
     }});
   }});
   refresh();
+
+  // Multi-column table textareas (e.g. Maps' name/pool columns) are edited as
+  // tab-separated lines, but a plain textarea's Tab key just moves focus to the
+  // next field instead of typing a tab character. Capture it here and insert a
+  // real tab at the cursor instead, so the tab-separated format is actually
+  // typeable by hand. Shift+Tab is left alone as the way to tab out of the box.
+  document.querySelectorAll('textarea.table-input').forEach(function (ta) {{
+    ta.addEventListener('keydown', function (e) {{
+      if (e.key !== 'Tab' || e.shiftKey) return;
+      e.preventDefault();
+      var start = ta.selectionStart, end = ta.selectionEnd;
+      ta.value = ta.value.slice(0, start) + '\t' + ta.value.slice(end);
+      ta.selectionStart = ta.selectionEnd = start + 1;
+      ta.dispatchEvent(new Event('input', {{ bubbles: true }}));
+    }});
+  }});
 
   // Theme picker. Same localStorage key as the stats site.
   var sel = document.getElementById('theme-pick');

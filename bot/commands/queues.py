@@ -227,7 +227,5 @@ async def maps(ctx, queue: str, one: bool = False):
 	if one:
 		await ctx.success(f"`{choice(q.cfg.maps)['name']}`")
 	else:
-		await ctx.success(
-			", ".join((f"`{i['name']}`" for i in q.cfg.maps)),
-			title=ctx.qc.gt("Maps for **{queue}**").format(queue=q.name)
-		)
+		text = ", ".join(f"`{i['name']}`" for i in q.cfg.maps)
+		await ctx.success(text, title=ctx.qc.gt("Maps for **{queue}**").format(queue=q.name))

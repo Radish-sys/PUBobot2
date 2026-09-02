@@ -39,6 +39,20 @@ def ctrl_c(sig, frame):
 
 signal.signal(signal.SIGINT, ctrl_c)
 
+# Also save state on SIGTERM - this is what `systemctl stop`/`systemctl restart` send by
+# default, and without this handler a service restart silently drops any in-progress
+# match/queue state instead of persisting it to saved_state.json like Ctrl+C does.
+original_SIGTERM_handler = signal.getsignal(signal.SIGTERM)
+
+
+def sigterm_handler(sig, frame):
+	bot.save_state()
+	console.terminate()
+	signal.signal(signal.SIGTERM, original_SIGTERM_handler)
+
+
+signal.signal(signal.SIGTERM, sigterm_handler)
+
 
 # Run commands from user console
 async def run_console():

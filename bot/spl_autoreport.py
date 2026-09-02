@@ -28,7 +28,7 @@ import bot
 
 # --- config -----------------------------------------------------------------
 ENABLED = True
-SHADOW = False           # True = log only, never touch ratings
+SHADOW = True           # True = log only, never touch ratings
 TICK = 5               # seconds between passes
 MATCH_MAX_MINUTES = 90  # hard cap on the round-collection window
 WIN_LIMIT = 11          # Firefight WinLimit
@@ -63,7 +63,11 @@ async def _process(match):
 	result = await infer(match)
 	if result is None:
 		return
-	scores, detail = result
+	scores, detail, round_meta = result
+
+	# Written even in shadow mode: it's derived data with no side effects, and
+	# having it lets the site be checked before ratings are ever touched.
+	await _save_rounds(round_meta)
 
 	if SHADOW:
 		log.info(
@@ -75,6 +79,35 @@ async def _process(match):
 
 	log.info(f"spl_autoreport: reporting match {match.id} as {scores[0]}-{scores[1]} ({detail})")
 	await match.report_scores(bot.SystemContext(match.qc), list(scores))
+
+
+async def _save_rounds(round_meta):
+	"""Store the resolved round window and side mapping for the website.
+
+	Table (create once):
+
+	    CREATE TABLE spl_match_rounds (
+	      match_id  INT           NOT NULL,
+	      server    VARCHAR(16)   NOT NULL,
+	      rt        DECIMAL(12,3) NOT NULL,
+	      seq       INT           NOT NULL,
+	      t0_team   TINYINT       NOT NULL,
+	      winner    TINYINT       NULL,
+	      first_id  BIGINT        NOT NULL,
+	      PRIMARY KEY (match_id, server, rt)
+	    );
+
+	t0_team is which bot team game team 0 was on for that round, so a reader
+	never has to know about the swap: a player's team is t0_team when their
+	game team is 0, and 1 - t0_team otherwise.
+	"""
+	if not round_meta:
+		return
+	try:
+		await db.insert_many('spl_match_rounds', round_meta, on_dublicate="ignore")
+	except Exception as e:
+		# Never let bookkeeping stop a match from reporting.
+		log.error(f"spl_autoreport: could not save round map: {type(e).__name__}: {e}")
 
 
 def _base_mapping(match):
@@ -146,15 +179,20 @@ async def infer(match):
 		"SELECT MIN(at) AS at FROM spl_match_servers WHERE server=%s AND at > %s",
 		(srv['server'], srv['at'])
 	)
-	if nxt and nxt['at']:
-		end_clause = "AND received_at < %s"
-		params = [srv['server'], srv['at'], nxt['at']]
-	else:
-		end_clause = "AND received_at < %s + INTERVAL %s MINUTE"
-		params = [srv['server'], srv['at'], srv['at'], MATCH_MAX_MINUTES]
+	# Whichever comes first: the next travel on this server, or the hard cap.
+	# Normally the next travel hasn't happened yet and the cap does the work,
+	# but if this match is being finalised late -- a restart backlog, or a
+	# replay of history -- the later travel row would otherwise let the window
+	# swallow every round played since.
+	end_clause = ("AND received_at < LEAST("
+	              "COALESCE(%s, %s + INTERVAL %s MINUTE), "
+	              "%s + INTERVAL %s MINUTE)")
+	params = [srv['server'], srv['at'],
+	          nxt['at'] if nxt else None, srv['at'], MATCH_MAX_MINUTES,
+	          srv['at'], MATCH_MAX_MINUTES]
 
 	rows = await db.fetchall(
-		"SELECT rt, steamid, team, winning_team FROM spl_round_stats "
+		"SELECT id, rt, steamid, team, winning_team FROM spl_round_stats "
 		"WHERE server=%s AND received_at >= %s " + end_clause + " "
 		"ORDER BY id",
 		tuple(params)
@@ -173,8 +211,12 @@ async def infer(match):
 	swap_at = None
 	prev_roster = None
 	mapped = skipped = 0
+	# Per-round record of what this function worked out, so the website can
+	# build a scoreboard by reading facts instead of re-deriving the window
+	# and the side swap (and drifting from us when one of them changes).
+	round_meta = []
 
-	for round_rows in rounds.values():
+	for seq, (rt, round_rows) in enumerate(rounds.items(), 1):
 		roster = _rosters(round_rows)
 
 		if prev_roster is not None and _sides_swapped(prev_roster, roster):
@@ -184,6 +226,21 @@ async def infer(match):
 			prev_roster = roster
 
 		winning_team = _round_winner(round_rows)
+
+		# which bot team game team 0 was on for THIS round
+		t0_team = base[0]
+		if swapped:
+			t0_team = 1 - t0_team
+		round_meta.append(dict(
+			match_id=match.id,
+			server=srv['server'],
+			rt=rt,
+			seq=seq,
+			t0_team=t0_team,
+			winner=winning_team,
+			first_id=min(r['id'] for r in round_rows),
+		))
+
 		if winning_team is None:
 			skipped += 1
 			continue
@@ -214,4 +271,4 @@ async def infer(match):
 		f"needed {win_needed}, server {srv['server']}, "
 		f"swap {'at round ' + str(swap_at) if swap_at else 'not detected'}"
 	)
-	return (scores[0], scores[1]), detail
+	return (scores[0], scores[1]), detail, round_meta

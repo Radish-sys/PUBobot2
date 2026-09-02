@@ -1,6 +1,7 @@
 __all__ = [
 	'show_matches', 'show_teams', 'set_ready', 'sub_me', 'sub_for', 'put',
-	'sub_force', 'cap_me', 'cap_for', 'pick', 'report_admin', 'report', 'report_manual'
+	'sub_force', 'cap_me', 'cap_for', 'pick', 'report_admin', 'report', 'report_manual',
+	'set_match_server'
 ]
 
 from nextcord import Member
@@ -8,6 +9,7 @@ from typing import List
 from functools import wraps
 
 from core.utils import get, find
+from core.database import db
 
 import bot
 
@@ -108,6 +110,34 @@ async def report(ctx, match: bot.Match, result):
 		await match.report_loss(ctx, ctx.author, draw_flag=2)
 	else:
 		raise bot.Exc.ValueError("Invalid result value.")
+
+
+async def set_match_server(ctx, match_id: int, server: str):
+	""" Admin override: correct which physical server a match actually happened on
+	(e.g. the group played VA1 after spl_travel picked VA2). spl_autoreport.py only
+	looks at spl_match_servers to know which server's round data belongs to a match,
+	so if that's wrong the match will sit in WAITING_REPORT forever - this fixes it
+	without needing real-time RCON player-count detection. """
+	ctx.check_perms(ctx.Perms.MODERATOR)
+	if find(lambda m: m.qc == ctx.qc and m.id == match_id, bot.active_matches) is None:
+		raise bot.Exc.NotFoundError(ctx.qc.gt("Could not find match with specified id. Check `/matches`."))
+
+	from bot import spl_travel  # deferred: avoids a circular import at package load time
+	known = {s['name'] for s in spl_travel.SERVERS}
+	server = server.strip().upper()
+	if server not in known:
+		raise bot.Exc.SyntaxError(ctx.qc.gt("Unknown server '{server}'. Known servers: {known}.").format(
+			server=server, known=", ".join(sorted(known))
+		))
+
+	await db.delete("spl_match_servers", where=dict(match_id=match_id))
+	await db.execute(
+		"INSERT INTO spl_match_servers (match_id, server) VALUES (%s, %s)",
+		(match_id, server)
+	)
+	await ctx.success(ctx.qc.gt("Match {match_id} is now recorded as played on **{server}**.").format(
+		match_id=match_id, server=server
+	))
 
 
 async def report_manual(ctx, queue: str, winners: List[Member], losers: List[Member], draw: bool = False):

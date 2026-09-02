@@ -99,6 +99,18 @@ db.ensure_table(dict(
 	primary_keys=["guild_id"]
 ))
 
+# When each channel's current season started. Only used to scope /kd's combat
+# stats (spl_round_stats.rt >= started_at) - a "no row yet" channel has never
+# been reset, so /kd stays lifetime/career by default until the first reset.
+db.ensure_table(dict(
+	tname="qc_season_marks",
+	columns=[
+		dict(cname="channel_id", ctype=db.types.int),
+		dict(cname="started_at", ctype=db.types.int, notnull=True)
+	],
+	primary_keys=["channel_id"]
+))
+
 
 async def check_match_id_counter():
 	"""
@@ -192,6 +204,25 @@ async def register_match_ranked(ctx, m):
 	after = iter_to_dict((*results[-1][0], *results[-1][1]), key='user_id')
 	before = iter_to_dict((*results[0][0], *results[0][1]), key='user_id')
 
+	# The score-weighted loop above calls rate() once per round of margin (so a
+	# blowout moves rating more than a nail-biter), but rate() also bumps
+	# wins/losses/draws/streak as a side effect on every call - so an 11-9 match
+	# was incrementing wins by 11 and losses by 9 instead of 1 and 0. Ratings and
+	# deviations from the loop above are kept; wins/losses/draws/streak are
+	# recomputed here from the actual match result so each match counts once.
+	for p in m.players:
+		team = 0 if p in m.teams[0] else 1
+		b, a = before[p.id], after[p.id]
+		if m.winner is None:
+			a['wins'], a['losses'], a['draws'] = b['wins'], b['losses'], b['draws'] + 1
+			a['streak'] = 0
+		elif m.winner == team:
+			a['wins'], a['losses'], a['draws'] = b['wins'] + 1, b['losses'], b['draws']
+			a['streak'] = 1 if b['streak'] <= 0 else b['streak'] + 1
+		else:
+			a['wins'], a['losses'], a['draws'] = b['wins'], b['losses'] + 1, b['draws']
+			a['streak'] = -1 if b['streak'] >= 0 else b['streak'] - 1
+
 	for p in m.players:
 		nick = get_nick(p)
 		team = 0 if p in m.teams[0] else 1
@@ -278,6 +309,18 @@ async def reset_channel(channel_id):
 	await db.delete("qc_rating_history", where=where)
 	await db.delete("qc_matches", where=where)
 	await db.delete("qc_player_matches", where=where)
+	await start_new_season(channel_id)
+
+
+async def season_started_at(channel_id):
+	""" Epoch time this channel's current season started, or None if it's never been reset. """
+	row = await db.select_one(['started_at'], 'qc_season_marks', where=dict(channel_id=channel_id))
+	return row['started_at'] if row else None
+
+
+async def start_new_season(channel_id):
+	""" Mark "now" as the start of a new season for this channel (used by /stats_reset). """
+	await db.insert('qc_season_marks', dict(channel_id=channel_id, started_at=int(time.time())), on_dublicate='replace')
 
 
 async def reset_player(channel_id, user_id):

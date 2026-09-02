@@ -255,8 +255,16 @@ def _pretty_weapon(cls):
 	return WEAPON_PRETTY.get(name, name) + tag
 
 
-async def kd(ctx, player: Member = None):
-	""" Combat stats readout for yourself or another player. """
+async def kd(ctx, player: Member = None, career: bool = False):
+	""" Combat stats readout for yourself or another player.
+
+	Defaults to the current season (rounds played since this channel's last
+	/stats_reset). Pass career=True for lifetime stats across all seasons.
+	spl_round_stats/spl_weapon_kills are populated externally by the game server
+	and aren't scoped to a channel, so "season" here is approximated as
+	"since this channel's season last reset" - it's the best available proxy
+	on a table this bot doesn't itself own.
+	"""
 	target = ctx.author if not player else await ctx.get_member(player)
 	if target is None:
 		raise bot.Exc.NotFoundError("Specified user not found.")
@@ -267,6 +275,15 @@ async def kd(ctx, player: Member = None):
 		else:
 			await ctx.reply(f"{get_nick(target)} has no Steam account linked.")
 		return
+
+	season_started_at = None if career else await bot.stats.season_started_at(ctx.qc.id)
+	# rt is a per-session round clock that resets when the game server restarts, not a
+	# real timestamp - comparing it against season_started_at (a Unix epoch time) never
+	# reliably matches. received_at is the actual wall-clock column, already established
+	# as correct for this exact purpose in spl_autoreport.py.
+	since_clause = " AND received_at>=FROM_UNIXTIME(%s)" if season_started_at else ""
+	since_args = (season_started_at,) if season_started_at else ()
+
 	row = await db.fetchone(
 		"SELECT COUNT(*) rounds, COALESCE(SUM(kills),0) k, COALESCE(SUM(deaths),0) d, "
 		"COALESCE(SUM(assists),0) a, COALESCE(SUM(headshots),0) hs, "
@@ -274,12 +291,18 @@ async def kd(ctx, player: Member = None):
 		"COALESCE(SUM(melee_kills),0) mk, COALESCE(SUM(explosive_kills),0) ex, "
 		"COALESCE(SUM(door_breach_kills),0) db, COALESCE(SUM(weapon_pickup_kills),0) wp, "
 		"COALESCE(SUM(team_kills),0) tk, COALESCE(SUM(suicides),0) su "
-		"FROM spl_round_stats WHERE steamid=%s AND team IN (0,1)",
-		(link['steamid'],)
+		f"FROM spl_round_stats WHERE steamid=%s AND team IN (0,1){since_clause}",
+		(link['steamid'], *since_args)
 	)
+	scope = "career" if career else "this season"
 	if not row or not row['rounds']:
-		await ctx.reply("No in-game rounds recorded yet.")
+		await ctx.reply(f"No in-game rounds recorded yet ({scope}).")
 		return
+	# Note: spl_weapon_kills isn't confirmed to carry a comparable timestamp
+	# column in this codebase (it's populated by the same external pipeline as
+	# spl_round_stats, whose schema lives outside this repo), so the weapon
+	# breakdown below is always career/lifetime for now, independent of the
+	# season filter applied above.
 	weps = await db.fetchall(
 		"SELECT weapon, COUNT(*) c FROM spl_weapon_kills "
 		"WHERE steamid=%s GROUP BY weapon ORDER BY c DESC LIMIT 3",
@@ -288,10 +311,12 @@ async def kd(ctx, player: Member = None):
 	ratio = round(row['k'] / max(row['d'], 1), 2)
 	hs_pct = round(100 * row['hs'] / max(row['k'], 1))
 	embed = Embed(
-		title=f"__{get_nick(target)}__ — combat stats",
+		title=f"__{get_nick(target)}__ — combat stats ({scope})",
 		url=f"{SPL_WEB}/player/{link['steamid']}",
 		colour=Colour(0xE67E22)
 	)
+	if season_started_at:
+		embed.add_field(name="Season started", value=f"<t:{season_started_at}:R>", inline=True)
 	embed.add_field(name="Rounds", value=str(row['rounds']))
 	embed.add_field(name="K / D / A", value=f"{row['k']} / {row['d']} / {row['a']}")
 	embed.add_field(name="K/D", value=str(ratio))
@@ -310,7 +335,8 @@ async def kd(ctx, player: Member = None):
 		embed.set_thumbnail(url=target.display_avatar.url)
 	if weps:
 		embed.add_field(
-			name="Top Weapons",
+			# always career/lifetime regardless of the `scope` toggle above - see note where weps is queried
+			name="Top Weapons (career)",
 			value="\n".join(f"{_pretty_weapon(w['weapon'])} — **{w['c']}**" for w in weps),
 			inline=False
 		)
@@ -350,7 +376,7 @@ async def rank(ctx, player: Member = None):
 			embed.add_field(name=ctx.qc.gt("Rank"), value=f"**{ctx.qc.rating_rank(p['rating'])['rank']}**", inline=True)
 			embed.add_field(name=ctx.qc.gt("Rating"), value=f"**{p['rating']}**±{p['deviation']}")
 		else:
-			embed.add_field(name=ctx.qc.gt("Rank"), value="**〈?〉**", inline=True)
+			embed.add_field(name=ctx.qc.gt("Rank"), value="**〈?〉**", inline=True)
 			embed.add_field(name=ctx.qc.gt("Rating"), value="**?**")
 		embed.add_field(
 			name="W/L/D/S",
@@ -426,7 +452,7 @@ async def leaderboard(ctx, page: int = 1):
 	# display as md table
 	await ctx.reply(
 		discord_table(
-			["№", "Rating〈Ξ〉", "Nickname", "Matches", "W/L/D"],
+			["№", "Rating〈Ξ〉", "Nickname", "Matches", "W/L/D"],
 			[[
 				(page * 10) + (n + 1),
 				str(data[n]['rating']) + ctx.qc.rating_rank(data[n]['rating'])['rank'],

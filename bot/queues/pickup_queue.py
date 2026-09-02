@@ -264,9 +264,16 @@ class PickupQueue:
 			),
 			VariableTable(
 				"maps", display="Maps", section="Maps",
-				description="List of maps to choose from.",
+				description="\n".join([
+					"List of maps to choose from.",
+					"Optionally tag a map with a pool name (e.g. 'good', 'joke'). ",
+					"When 2+ pool names are in use, map picks are split as evenly as possible across ",
+					"pools instead of drawn from the flat list - untagged maps share one implicit pool, ",
+					"so tagging only a few 'joke' maps is enough to keep them from crowding out the rest."
+				]),
 				variables=[
-					Variables.StrVar("name", notnull=True)
+					Variables.StrVar("name", notnull=True),
+					Variables.StrVar("pool", notnull=False)
 				]
 			)
 		]
@@ -289,7 +296,8 @@ class PickupQueue:
 			queue_type=self.__class__.__name__,
 			queue_id=self.id,
 			channel_id=self.qc.id,
-			players=[i.id for i in self.queue if i]
+			players=[i.id for i in self.queue if i],
+			last_maps=self.last_maps
 		)
 
 	@classmethod
@@ -306,6 +314,7 @@ class PickupQueue:
 			raise bot.Exc.ValueError(f"Error fetching guild members.")
 
 		q.queue = players
+		q.last_maps = data.get('last_maps', [])
 		if q.length and q not in bot.active_queues:
 			bot.active_queues.append(q)
 
@@ -339,7 +348,9 @@ class PickupQueue:
 			ranked=self.cfg.ranked, pick_captains=self.cfg.pick_captains,
 			captains_role_id=self.cfg.captains_role.id if self.cfg.captains_role else None,
 			pick_teams=self.cfg.pick_teams, pick_order=self.cfg.pick_order,
-			maps=[i['name'] for i in self.cfg.maps], vote_maps=self.cfg.vote_maps,
+			maps=[i['name'] for i in self.cfg.maps],
+			map_pools={i['name']: i['pool'] for i in self.cfg.maps if i.get('pool')},
+			vote_maps=self.cfg.vote_maps,
 			map_count=self.cfg.map_count, check_in_timeout=self.cfg.check_in_timeout,
 			check_in_discard=self.cfg.check_in_discard, check_in_discard_immediately=self.cfg.check_in_discard_immediately,
 			match_lifetime=self.cfg.match_lifetime,
