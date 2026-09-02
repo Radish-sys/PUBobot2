@@ -20,8 +20,8 @@ ENABLED = True
 
 # Ordered by preference: first free server in this list wins.
 SERVERS = [
-	{"name": "VA2", "host": "178.156.147.105","port": 27105, "password": "bpvdn2144kdk"},
-	{"name": "VA1", "host": "178.156.153.38", "port": 27015, "password": "bpvdn2144kdk"},
+	{"name": "VA2", "host": "178.156.147.105","port": 27105, "password": ""},
+	{"name": "VA1", "host": "178.156.153.38", "port": 27015, "password": ""},
 ]
 
 # server name -> match id that claimed it. Claims are only meaningful while
