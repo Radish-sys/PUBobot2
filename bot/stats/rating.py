@@ -14,6 +14,20 @@ from bot.stats import stats
 # low and weekly deviation decay pushes it back up -- only 8% of games were
 # actually clamped (Dec 2026).
 CALIBRATION_GAMES = 10
+CLAMP_MIN, CLAMP_MAX = 10, 25
+
+
+def clamp_match_change(before, after, won):
+	""" SPL: clamp a calibrated player's rating change for the WHOLE match to
+	10-25 (maisan's standardized elo proposal). Applied once per match in
+	stats.register_match_ranked -- rate() runs once per round of score there,
+	so clamping inside rate() made an 11-0 worth at least 110. Draws are left alone.
+	"""
+	games = (before.get('wins') or 0) + (before.get('losses') or 0) + (before.get('draws') or 0)
+	if won is None or games < CALIBRATION_GAMES:
+		return after['rating']
+	size = min(max(abs(after['rating'] - before['rating']), CLAMP_MIN), CLAMP_MAX)
+	return max(0, before['rating'] + (size if won else -size))
 
 
 class BaseRating:
@@ -46,7 +60,6 @@ class BaseRating:
 
 	def _scale_changes(self, player, r_change, d_change, score):
 		p = player.copy()
-		games_before = (p.get('wins') or 0) + (p.get('losses') or 0) + (p.get('draws') or 0)
 
 		if score == -1:
 			r_change = self._scale_loss(r_change) * self.scale
@@ -64,11 +77,6 @@ class BaseRating:
 			p['streak'] = 1 if p['streak'] <= 0 else p['streak'] + 1
 			if self.ws_boost and p['streak'] > 2:
 				r_change = r_change * (min(p['streak'], 6) / 2)
-
-		# SPL: clamp win/loss rating changes to 10-25 for calibrated players
-		# (maisan's standardized elo proposal; under CALIBRATION_GAMES = placements)
-		if score != 0 and games_before >= CALIBRATION_GAMES and r_change != 0:
-			r_change = math.copysign(min(max(abs(r_change), 10), 25), r_change)
 
 		p['rating'] = max(0, round(p['rating'] + r_change))
 		p['deviation'] = max(self.min_deviation, round(p['deviation'] + d_change))

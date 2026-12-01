@@ -213,6 +213,8 @@ async def register_match_ranked(ctx, m):
 	for p in m.players:
 		team = 0 if p in m.teams[0] else 1
 		b, a = before[p.id], after[p.id]
+		from bot.stats.rating import clamp_match_change  # local: rating.py imports this module
+		a['rating'] = clamp_match_change(b, a, None if m.winner is None else m.winner == team)
 		if m.winner is None:
 			a['wins'], a['losses'], a['draws'] = b['wins'], b['losses'], b['draws'] + 1
 			a['streak'] = 0

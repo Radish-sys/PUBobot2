@@ -85,8 +85,8 @@ def _field(var, value, prefix=""):
         cols = list(var.variables.keys())
         rows = cur if isinstance(cur, list) else []
         lines = "\n".join(
-            "\t".join(_esc(r.get(c) or "") for c in cols) for r in rows
-        )
+            "\t".join(str(r.get(c) or "") for c in cols) for r in rows
+        )  # escaped once below, on output
         hint = "One row per line"
         css_class = ""
         if len(cols) > 1:
