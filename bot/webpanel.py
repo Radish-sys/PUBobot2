@@ -71,14 +71,14 @@ def _esc(v):
     )
 
 
-def _field(var, value):
+def _field(var, value, prefix=""):
     """One input for one config variable, chosen by variable type.
 
     `value` is the current value as a string (or list, for tables) exactly as
     cfg.readable() produced it, which is the same shape validate() expects
     back -- so the round-trip needs no conversion on either side.
     """
-    name = _esc(var.name)
+    name = _esc(prefix + var.name)
     cur = "" if value is None else value
 
     if isinstance(var, VariableTable):
@@ -599,17 +599,24 @@ PAGE = """<!doctype html>
 
 async def index(request):
     groups = {}
-    for qc, q in _iter_queues():
+    for qc in bot.queue_channels.values():
         chan, guild = _channel_label(qc)
-        groups.setdefault((guild, chan), []).append((qc, q))
+        groups[(guild, chan, qc.id)] = (qc, list(qc.queues))
 
-    body = ['<h1>Queues</h1>', f'<p class="sub">{sum(len(v) for v in groups.values())} loaded</p>']
+    n_queues = sum(len(v[1]) for v in groups.values())
+    body = ['<h1>Queues</h1>', f'<p class="sub">{n_queues} queue{"" if n_queues == 1 else "s"} loaded</p>']
     if not groups:
-        body.append("<p>No queues loaded.</p>")
-    for (guild, chan), items in sorted(groups.items()):
+        body.append("<p>No channels enabled.</p>")
+    for (guild, chan, _id), (qc, queues) in sorted(groups.items()):
         head = f"{_esc(guild)} &rsaquo; {_esc(chan)}" if guild else _esc(chan)
         body.append(f'<div class="qgroup"><h2>{head}</h2>')
-        for qc, q in items:
+        if not queues:
+            body.append(
+                f'<a class="qrow" href="channel/{qc.id}">'
+                f'<span class="n">channel settings</span>'
+                f'<span class="m">no queues yet</span></a>'
+            )
+        for q in queues:
             body.append(
                 f'<a class="qrow" href="queue/{qc.id}/{_esc(q.name)}">'
                 f'<span class="n">{_esc(q.name)}</span>'
@@ -622,70 +629,74 @@ async def index(request):
         content_type="text/html")
 
 
-async def queue_form(request, msg=""):
-    channel_id = int(request.match_info["channel_id"])
-    qc, q = _find_queue(channel_id, request.match_info["name"])
-    if q is None:
-        raise web.HTTPNotFound(text="Queue not found")
+# ---------------------------------------------------------------- shared form/save
+# Queues and channels use the same config system (CfgFactory + Config). A queue
+# page shows the queue's own tabs plus its channel's tabs in ONE form, so one
+# save covers both. Channel fields are posted with a "ch__" prefix because the
+# two factories are separate namespaces.
 
-    values = q.cfg.readable()
-    factory = q.cfg_factory
-    chan, guild = _channel_label(qc)
+CH = "ch__"
 
-    sections = [s for s in (factory.sections or ["General"])
-                if any((v.section or "General") == s for v in factory.variables.values())]
 
-    out = [
-        f"<h1>{_esc(q.name)}</h1>",
-        f'<p class="sub">{(_esc(guild) + " &rsaquo; ") if guild else ""}{_esc(chan)}'
-        f' &middot; <a href="./">all queues</a>'
-        f' &middot; <a href="export/{qc.id}/{_esc(q.name)}">export</a></p>',
-        msg,
-        '<div class="tabs">',
-    ]
-    for i, s in enumerate(sections):
-        out.append(
-            f'<button type="button" data-sec="{i}"'
-            f'{" class=on" if i == 0 else ""}>{_esc(s)}</button>'
-        )
-    out.append("</div><form method=post>")
+def _blocks_for(qc, q):
+    """(cfg, factory, field prefix, tab label override, note) per config block on a page."""
+    chan, _ = _channel_label(qc)
+    blocks = []
+    if q is not None:
+        blocks.append((q.cfg, q.cfg_factory, "", {}, ""))
+    blocks.append((
+        qc.cfg, qc.cfg_factory, CH, {"General": "Channel"},
+        f"Channel-wide: these apply to every queue in {_esc(chan)}."
+    ))
+    return blocks
 
-    for i, section in enumerate(sections):
-        out.append(f'<section id="sec-{i}"{" class=on" if i == 0 else ""}>')
-        for var in factory.variables.values():
-            if (var.section or "General") != section:
-                continue
-            desc = f'<p class="desc">{_esc(var.description)}</p>' if var.description else ""
-            out.append(
-                f'<div class="var"><label class="title">{_esc(var.display)}</label>'
-                f"{desc}{_field(var, values.get(var.name))}</div>"
+
+def _cfg_form(blocks, title, sub, msg=""):
+    tabs, secs = [], []
+    for cfg, factory, prefix, rename, note in blocks:
+        values = cfg.readable()
+        sections = [x for x in (factory.sections or ["General"])
+                    if any((v.section or "General") == x for v in factory.variables.values())]
+        for section in sections:
+            i = len(tabs)
+            tabs.append(
+                f'<button type="button" data-sec="{i}"'
+                f'{" class=on" if i == 0 else ""}>{_esc(rename.get(section, section))}</button>'
             )
-        out.append("</section>")
+            body = [f'<section id="sec-{i}"{" class=on" if i == 0 else ""}>']
+            if note:
+                body.append(f'<p class="lede">{note}</p>')
+            for var in factory.variables.values():
+                if (var.section or "General") != section:
+                    continue
+                desc = f'<p class="desc">{_esc(var.description)}</p>' if var.description else ""
+                body.append(
+                    f'<div class="var"><label class="title">{_esc(var.display)}</label>'
+                    f"{desc}{_field(var, values.get(var.name), prefix)}</div>"
+                )
+            body.append("</section>")
+            secs.append("".join(body))
 
-    out.append(
-        '<div class="bar"><button class="save" type="submit">Save</button>'
-        '<span class="count"></span></div></form>'
-    )
+    out = [f"<h1>{_esc(title)}</h1>", f'<p class="sub">{sub}</p>', msg,
+           '<div class="tabs">', *tabs, "</div><form method=post>", *secs,
+           '<div class="bar"><button class="save" type="submit">Save</button>'
+           '<span class="count"></span></div></form>']
     return web.Response(
-        text=PAGE.format(title=q.name, body="".join(out), base=BASE),
+        text=PAGE.format(title=title, body="".join(out), base=BASE),
         content_type="text/html")
 
 
-async def queue_save(request):
-    channel_id = int(request.match_info["channel_id"])
-    qc, q = _find_queue(channel_id, request.match_info["name"])
-    if q is None:
-        raise web.HTTPNotFound(text="Queue not found")
-
-    who = request.headers.get("X-Panel-User", "?")
-    posted = await request.post()
-    current = q.cfg.readable()
+def _collect(posted, cfg, factory, prefix):
+    """Changed fields only, as {var: raw string or rows}."""
+    current = cfg.readable()
     data = {}
-
-    for var in q.cfg_factory.variables.values():
-        if var.name not in posted:
+    for var in factory.variables.values():
+        key = prefix + var.name
+        if key not in posted:
             continue
-        raw = posted[var.name]
+        # Browsers submit textarea line breaks as \r\n; the bot stores \n.
+        # Without this every multi-line field looks changed on every save.
+        raw = posted[key].replace("\r\n", "\n")
 
         if isinstance(var, VariableTable):
             cols = list(var.variables.keys())
@@ -696,31 +707,103 @@ async def queue_save(request):
                 cells = line.split("\t")
                 cells += [""] * (len(cols) - len(cells))
                 rows.append({c: cells[i].strip() for i, c in enumerate(cols)})
-            if rows != (current.get(var.name) or []):
+            # readable() gives None for empty cells, the form posts "" -- compare as strings
+            cur_rows = [{c: "" if r.get(c) is None else str(r.get(c)) for c in cols}
+                        for r in (current.get(var.name) or [])]
+            if rows != cur_rows:
                 data[var.name] = rows
             continue
 
         # Only send what actually changed. Untouched settings never enter the
         # payload, so a save can't clobber something the form rendered oddly.
         cur = current.get(var.name)
-        cur_s = "" if cur is None else str(cur)
+        cur_s = "" if cur is None else str(cur).replace("\r\n", "\n")
         if raw == cur_s or (raw == "none" and cur is None):
             continue
         data[var.name] = raw
+    return data
 
-    if not data:
-        return await queue_form(request, '<div class="msg">Nothing changed.</div>')
 
-    try:
-        await q.cfg.update(dict(data))
-    except Exception as e:
-        log.error(f"[webpanel] {who}: update failed on {q.name}: {e}")
-        return await queue_form(request, f'<div class="msg err">{_esc(e)}</div>')
+async def _cfg_save(request, blocks, label):
+    """Apply a posted form to every block on the page. Returns status html."""
+    who = request.headers.get("X-Panel-User", "?")
+    posted = await request.post()
+    saved, errors = [], []
 
-    changed = ", ".join(data.keys())
-    log.info(f"[webpanel] {who}: {q.name}: updated {changed}")
-    return await queue_form(
-        request, f'<div class="msg ok">Saved &mdash; {_esc(changed)}</div>')
+    for cfg, factory, prefix, _rename, _note in blocks:
+        data = _collect(posted, cfg, factory, prefix)
+        if not data:
+            continue
+        where = "channel" if prefix else label
+        try:
+            await cfg.update(dict(data))
+        except Exception as e:
+            log.error(f"[webpanel] {who}: update failed on {where}: {e}")
+            errors.append(f"{where}: {e}")
+            continue
+        log.info(f"[webpanel] {who}: {where}: updated {', '.join(data.keys())}")
+        saved += [f"{'channel ' if prefix else ''}{k}" for k in data.keys()]
+
+    if errors:
+        done = f" (saved: {_esc(', '.join(saved))})" if saved else ""
+        return f'<div class="msg err">{_esc("; ".join(errors))}{done}</div>'
+    if not saved:
+        return '<div class="msg">Nothing changed.</div>'
+    return f'<div class="msg ok">Saved &mdash; {_esc(", ".join(saved))}</div>'
+
+
+# ---------------------------------------------------------------- queue pages
+
+def _queue_sub(qc, q):
+    chan, guild = _channel_label(qc)
+    return (
+        f'{(_esc(guild) + " &rsaquo; ") if guild else ""}{_esc(chan)}'
+        f' &middot; <a href="./">all queues</a>'
+        f' &middot; <a href="export/{qc.id}/{_esc(q.name)}">export</a>'
+    )
+
+
+async def queue_form(request, msg=""):
+    channel_id = int(request.match_info["channel_id"])
+    qc, q = _find_queue(channel_id, request.match_info["name"])
+    if q is None:
+        raise web.HTTPNotFound(text="Queue not found")
+    return _cfg_form(_blocks_for(qc, q), q.name, _queue_sub(qc, q), msg)
+
+
+async def queue_save(request):
+    channel_id = int(request.match_info["channel_id"])
+    qc, q = _find_queue(channel_id, request.match_info["name"])
+    if q is None:
+        raise web.HTTPNotFound(text="Queue not found")
+    msg = await _cfg_save(request, _blocks_for(qc, q), q.name)
+    return _cfg_form(_blocks_for(qc, q), q.name, _queue_sub(qc, q), msg)
+
+
+# ---------------------------------------------------------------- channel-only page
+# Only linked for channels with no queues yet; otherwise the settings live on
+# every queue page.
+
+def _find_channel(channel_id: int):
+    return bot.queue_channels.get(channel_id)
+
+
+async def channel_form(request, msg=""):
+    qc = _find_channel(int(request.match_info["channel_id"]))
+    if qc is None:
+        raise web.HTTPNotFound(text="Channel not found")
+    chan, guild = _channel_label(qc)
+    sub = f'{(_esc(guild) + " &rsaquo; ") if guild else ""}{_esc(chan)} &middot; <a href="./">all queues</a>'
+    return _cfg_form(_blocks_for(qc, None), f"{chan} settings", sub, msg)
+
+
+async def channel_save(request):
+    qc = _find_channel(int(request.match_info["channel_id"]))
+    if qc is None:
+        raise web.HTTPNotFound(text="Channel not found")
+    chan, _ = _channel_label(qc)
+    msg = await _cfg_save(request, _blocks_for(qc, None), chan)
+    return await channel_form(request, msg)
 
 
 async def queue_export(request):
@@ -776,6 +859,8 @@ async def start():
         web.get("/", index),
         web.get("/queue/{channel_id}/{name}", queue_form),
         web.post("/queue/{channel_id}/{name}", queue_save),
+        web.get("/channel/{channel_id}", channel_form),
+        web.post("/channel/{channel_id}", channel_save),
         web.get("/export/{channel_id}/{name}", queue_export),
         web.get("/export/{channel_id}/{name}/download", queue_export_download),
     ])

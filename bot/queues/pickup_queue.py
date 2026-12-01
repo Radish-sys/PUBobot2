@@ -8,6 +8,27 @@ from core.client import dc
 import bot
 
 
+def parse_pool_counts(text):
+	""" SPL: "good 3, untagged 2, joke 1" -> {"good": 3, "": 2, "joke": 1}. """
+	out = {}
+	for part in (text or "").replace(":", " ").split(","):
+		bits = part.split()
+		if not bits:
+			continue
+		if len(bits) != 2 or not bits[1].isdigit():
+			raise ValueError(part)
+		name = bits[0].lower()
+		out["" if name == "untagged" else name] = int(bits[1])
+	return out
+
+
+def _pool_counts_ok(text):
+	try:
+		return bool(parse_pool_counts(text))
+	except ValueError:
+		return False
+
+
 class PickupQueue:
 
 	cfg_factory = CfgFactory(
@@ -255,6 +276,19 @@ class PickupQueue:
 				verify_message="Vote maps number must be between 2 and 9.",
 				description="Set to enable map voting, this requires check-in timeout to be set."
 			),
+			Variables.StrVar(
+				"map_pool_counts",
+				display="Map pool counts",
+				section="Maps",
+				default=None,
+				verify=_pool_counts_ok,
+				verify_message="Format: `good 3, untagged 2, joke 1` (pool name, then how many).",
+				description="\n".join([
+					"How many vote candidates come from each map pool, e.g. `good 3, untagged 2, joke 1`.",
+					"'untagged' means maps with no pool set. Pools not listed are left out.",
+					"Leave empty to split candidates evenly across pools."
+				])
+			),
 			VariableTable(
 				"aliases", display="Aliases", section="General",
 				description="Other names for this queue, you can also group queues by giving them a same alias.",
@@ -350,6 +384,7 @@ class PickupQueue:
 			pick_teams=self.cfg.pick_teams, pick_order=self.cfg.pick_order,
 			maps=[i['name'] for i in self.cfg.maps],
 			map_pools={i['name']: i['pool'] for i in self.cfg.maps if i.get('pool')},
+			map_pool_counts=parse_pool_counts(self.cfg.map_pool_counts),
 			vote_maps=self.cfg.vote_maps,
 			map_count=self.cfg.map_count, check_in_timeout=self.cfg.check_in_timeout,
 			check_in_discard=self.cfg.check_in_discard, check_in_discard_immediately=self.cfg.check_in_discard_immediately,

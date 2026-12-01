@@ -9,6 +9,12 @@ from core.utils import find, get_nick
 
 from bot.stats import stats
 
+# SPL: players count as calibrated (10-25 clamp applies) after this many games.
+# Used to be deviation <= 130, but in 5v5 TrueSkill deviation rarely gets that
+# low and weekly deviation decay pushes it back up -- only 8% of games were
+# actually clamped (Dec 2026).
+CALIBRATION_GAMES = 10
+
 
 class BaseRating:
 
@@ -40,6 +46,7 @@ class BaseRating:
 
 	def _scale_changes(self, player, r_change, d_change, score):
 		p = player.copy()
+		games_before = (p.get('wins') or 0) + (p.get('losses') or 0) + (p.get('draws') or 0)
 
 		if score == -1:
 			r_change = self._scale_loss(r_change) * self.scale
@@ -59,8 +66,8 @@ class BaseRating:
 				r_change = r_change * (min(p['streak'], 6) / 2)
 
 		# SPL: clamp win/loss rating changes to 10-25 for calibrated players
-		# (maisan's standardized elo proposal; deviation > 130 = still in placements)
-		if score != 0 and p['deviation'] <= 130 and r_change != 0:
+		# (maisan's standardized elo proposal; under CALIBRATION_GAMES = placements)
+		if score != 0 and games_before >= CALIBRATION_GAMES and r_change != 0:
 			r_change = math.copysign(min(max(abs(r_change), 10), 25), r_change)
 
 		p['rating'] = max(0, round(p['rating'] + r_change))
@@ -151,8 +158,10 @@ class BaseRating:
 		await db.insert_many(self.table, data, on_dublicate='replace')
 		await db.insert_many('qc_rating_history', history)
 
-	async def apply_decay(self, rating, deviation, ranks_table):
-		""" Apply weekly rating and deviation decay """
+	async def apply_decay(self, rating, deviation, ranks_table, grace_weeks=1):
+		""" Apply weekly rating and deviation decay.
+		SPL: rating decay starts after `grace_weeks` without a ranked match, then
+		repeats every weekly run until the rank floor is reached. """
 		now = int(time.time())
 		ranks = [i['rating'] for i in ranks_table if i['rating'] != 0]
 		data = await stats.last_games(self.channel_id)
@@ -165,7 +174,7 @@ class BaseRating:
 			new_deviation = min((self.init_deviation, p['deviation'] + deviation))
 
 			min_rating = max([i for i in ranks if i <= p['rating']]+[0])
-			if min_rating != 0 and p['at'] < (now-(60*60*24*7)):
+			if min_rating != 0 and p['at'] < (now-(60*60*24*7*max(1, grace_weeks))):
 				new_rating = max((min_rating, p['rating']-rating))
 			else:
 				new_rating = p['rating']

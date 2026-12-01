@@ -251,6 +251,15 @@ class QueueChannel:
 				on_change=bot.update_rating_system
 			),
 			Variables.IntVar(
+				"rating_decay_grace",
+				display="Rating decay grace",
+				section="Rating",
+				description="Weeks without a ranked match before rating decay starts. After that it decays every week.",
+				default=3,
+				verify=lambda x: 1 <= x <= 52,
+				verify_message="Rating decay grace must be between 1 and 52 weeks",
+			),
+			Variables.IntVar(
 				"rating_deviation_decay",
 				display="Rating deviation decay",
 				section="Rating",
@@ -372,7 +381,10 @@ class QueueChannel:
 
 	async def apply_rating_decay(self):
 		if self.id == self.rating.channel_id and (self.cfg.rating_decay or self.cfg.rating_deviation_decay):
-			await self.rating.apply_decay(self.cfg.rating_decay or 0, self.cfg.rating_deviation_decay or 0, self._ranks_table)
+			await self.rating.apply_decay(
+				self.cfg.rating_decay or 0, self.cfg.rating_deviation_decay or 0, self._ranks_table,
+				grace_weeks=self.cfg.rating_decay_grace or 3
+			)
 
 	@property
 	def _ranks_table(self):

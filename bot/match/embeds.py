@@ -41,35 +41,25 @@ class Embeds:
 			value="\n".join((f" \u200b {'❌ ' if p in self.m.check_in.discarded_players else ''}<@{p.id}>" for p in not_ready)),
 			inline=False
 		)
-		if not len(self.m.check_in.maps):
-			embed.add_field(
-				name="—",
-				value=self.m.gt(
-					"Please react with {ready_emoji} to **check-in** or {not_ready_emoji} to **abort**!").format(
-					ready_emoji=self.m.check_in.READY_EMOJI, not_ready_emoji=self.m.check_in.NOT_READY_EMOJI
-				) + "\n\u200b",
-				inline=False
-			)
-		else:
-			embed.add_field(
-				name="—",
-				value="\n".join([
-					self.m.gt("Please react with {ready_emoji} or vote for a map to **check-in**.").format(
-						ready_emoji=self.m.check_in.READY_EMOJI
-					),
-					self.m.gt("React with {not_ready_emoji} to **abort**!").format(
-						not_ready_emoji=self.m.check_in.NOT_READY_EMOJI
-					) + "\n\u200b\nMaps:",
-					"\n".join([
-						f" \u200b \u200b {self.m.check_in.INT_EMOJIS[i]} \u200b {self.m.check_in.maps[i]}"
-						for i in range(len(self.m.check_in.maps))
-					])
-				]),
-				inline=False
-			)
+		text = self.m.gt(
+			"Please react with {ready_emoji} to **check-in** or {not_ready_emoji} to **abort**!").format(
+			ready_emoji=self.m.check_in.READY_EMOJI, not_ready_emoji=self.m.check_in.NOT_READY_EMOJI
+		)
+		if len(self.m.check_in.maps):
+			# SPL: votes are private, cast through the button. Voting also checks you in.
+			text += "\n" + self.m.gt("Or hit **Vote for map** below. Votes are secret and also check you in.")
+		embed.add_field(name="—", value=text + "\n\u200b", inline=False)
 		embed.set_footer(**self.footer)
 
 		return embed
+
+	def _maps_value(self):
+		value = "\n".join((f"**{i}**" for i in self.m.maps))
+		tally = getattr(self.m, "vote_tally", None)
+		if tally:
+			voted = [f"{name} {n}" for name, n in tally if n]
+			value += "\n*Votes: " + (" · ".join(voted) if voted else "none, random pick") + "*"
+		return value
 
 	def draft(self):
 		embed = Embed(
@@ -82,7 +72,7 @@ class Embeds:
 		if len(self.m.maps):
 			embed.add_field(
 				name=self.m.qc.gt("Map" if len(self.m.maps) == 1 else "Maps"),
-				value="\n".join((f"**{i}**" for i in self.m.maps)),
+				value=self._maps_value(),
 				inline=False
 			)
 
@@ -183,7 +173,7 @@ class Embeds:
 		if len(self.m.maps):
 			embed.add_field(
 				name=self.m.qc.gt("Map" if len(self.m.maps) == 1 else "Maps"),
-				value="\n".join((f"**{i}**" for i in self.m.maps)),
+				value=self._maps_value(),
 				inline=True
 			)
 		if self.m.cfg['server']:

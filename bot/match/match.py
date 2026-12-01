@@ -29,7 +29,7 @@ class Match:
 	default_cfg = dict(
 		teams=None, team_names=['Alpha', 'Beta'], team_emojis=None, ranked=False,
 		team_size=1, pick_captains="no captains", captains_role_id=None, pick_teams="draft",
-		pick_order=None, maps=[], map_pools={}, vote_maps=0, map_count=0, check_in_timeout=0,
+		pick_order=None, maps=[], map_pools={}, map_pool_counts={}, vote_maps=0, map_count=0, check_in_timeout=0,
 		check_in_discard=True, check_in_discard_immediately=True, match_lifetime=3*60*60, start_msg=None, server=None,
 		show_streamers=True
 	)
@@ -184,7 +184,7 @@ class Match:
 		self.embeds = Embeds(self)
 
 	@staticmethod
-	def random_maps(maps, map_count, last_maps=None, pools=None):
+	def random_maps(maps, map_count, last_maps=None, pools=None, counts=None):
 		"""
 		Pick `map_count` maps out of `maps`, filtering out recently played maps
 		(`last_maps`) where possible.
@@ -204,6 +204,12 @@ class Match:
 		collapsing the split down to just the other pool for that pick. Judging
 		cooldown per pool means every pool always contributes its share, while still
 		rotating away from whichever of its own maps were played most recently.
+
+		SPL: `counts` optionally fixes how many picks come from each pool, e.g.
+		{"good": 3, "": 2, "joke": 1} ('' is the untagged pool). When given it
+		replaces the even split. Pools not listed contribute nothing unless a
+		listed pool runs short, in which case the gap is backfilled as below;
+		if the counts add up to more than `map_count` the extras are dropped at random.
 		"""
 		def avoid_recent(candidates, need):
 			candidates = list(candidates)
@@ -217,21 +223,28 @@ class Match:
 
 		groups = {}
 		for name in maps:
-			groups.setdefault(pools.get(name) or '', []).append(name)
+			groups.setdefault((pools.get(name) or '').lower(), []).append(name)
 
-		if len(groups) <= 1:
+		if len(groups) <= 1 and not counts:
 			candidates = avoid_recent(maps, map_count)
 			return random.sample(candidates, min(map_count, len(candidates)))
 
 		group_names = list(groups.keys())
 		random.shuffle(group_names)
-		base, extra = divmod(map_count, len(group_names))
 
 		picks = []
-		for i, name in enumerate(group_names):
-			take = base + (1 if i < extra else 0)
-			candidates = avoid_recent(groups[name], take)
-			picks += random.sample(candidates, min(take, len(candidates)))
+		if counts:
+			for name, take in counts.items():
+				candidates = avoid_recent(groups.get(name, []), take)
+				picks += random.sample(candidates, min(take, len(candidates)))
+			if len(picks) > map_count:
+				picks = random.sample(picks, map_count)
+		else:
+			base, extra = divmod(map_count, len(group_names))
+			for i, name in enumerate(group_names):
+				take = base + (1 if i < extra else 0)
+				candidates = avoid_recent(groups[name], take)
+				picks += random.sample(candidates, min(take, len(candidates)))
 
 		shortfall = map_count - len(picks)
 		if shortfall > 0:
